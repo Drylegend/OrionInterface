@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ORION SYSTEM - GLASS RING</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            user-select: none;
+        }
+
+        body, html {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #000000;
+        }
+
+        #canvas-container {
+            width: 100%;
+            height: 100%;
+            position: absolute;
+            top: 0;
+            left: 0;
+            z-index: 1;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- WebGL Canvas Container -->
+    <div id="canvas-container"></div>
+
+    <!-- CDNs: Three.js r128, OrbitControls, and Post-Processing Stack -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/EffectComposer.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/RenderPass.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/ShaderPass.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/CopyShader.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/LuminosityHighPassShader.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/GammaCorrectionShader.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/UnrealBloomPass.js"></script>
+
+    <!-- Main JS Application script -->
+    <script>
+        let scene, camera, renderer, controls;
+        let outerMesh, innerMesh, membraneMesh, shieldMesh;
+ 
+        function init() {
+            const container = document.getElementById('canvas-container');
+ 
+            // Scene
+            scene = new THREE.Scene();
+ 
+            // Camera
+            camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(0, 0, 5.0);
+ 
+            // Renderer (No post-processing, direct render for pixel-perfect sharp edges)
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+            renderer.setClearColor(0x000000, 1.0);
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            renderer.toneMapping = THREE.ACESFilmicToneMapping;
+            renderer.toneMappingExposure = 1.0;
+            container.appendChild(renderer.domElement);
+ 
+            // Geometries for Layered Containment Architecture
+            const outerGeom = new THREE.TorusGeometry(1.8, 0.32, 64, 128);
+            const innerGeom = new THREE.TorusGeometry(1.22, 0.14, 64, 128);
+            const membraneGeom = new THREE.TorusGeometry(1.5, 0.008, 32, 128);
+            const flatGeom = new THREE.RingGeometry(1.22, 1.8, 64, 1);
+ 
+            // Advanced 3D Glass Shader Material (95% transparent, desaturated, high refraction, sharp specularity)
+            const innerGlassMaterial = new THREE.ShaderMaterial({
+                uniforms: {
+                    deepIndigo: { value: new THREE.Color(0x040214) }, // Desaturated near-black indigo for edges
+                    deepViolet: { value: new THREE.Color(0x1c0f2b) }  // Desaturated deep violet for thick regions
+                },
+                vertexShader: `
+                    varying vec3 vNormal;
+                    varying vec3 vWorldPosition;
+                    varying vec3 vViewDir;
+                    void main() {
+                        vec4 worldNormal = modelMatrix * vec4(normal, 0.0);
+                        vNormal = normalize(worldNormal.xyz);
+                        vec4 worldPos = modelMatrix * vec4(position, 1.0);
+                        vWorldPosition = worldPos.xyz;
+                        vViewDir = normalize(cameraPosition - worldPos.xyz);
+                        gl_Position = projectionMatrix * viewMatrix * worldPos;
+                    }
+                `,
+                fragmentShader: `
+                    uniform vec3 deepIndigo;
+                    uniform vec3 deepViolet;
+                    varying vec3 vNormal;
+                    varying vec3 vWorldPosition;
+                    varying vec3 vViewDir;
+                    
+                    vec3 getEnvColor(vec3 rayDir) {
+                        // 3-point cinematic studio lighting environment (polished lens reflections)
+                        // 1. Soft key light from top-left (desaturated lavender-grey)
+                        float light1 = smoothstep(0.65, 1.0, dot(rayDir, normalize(vec3(-0.6, 0.8, 0.3))));
+                        vec3 color1 = vec3(0.45, 0.42, 0.55) * light1 * 2.5;
+                        
+                        // 2. Rim highlight from top-right (subtle cool slate blue)
+                        float light2 = smoothstep(0.75, 1.0, dot(rayDir, normalize(vec3(0.8, 0.6, -0.5))));
+                        vec3 color2 = vec3(0.35, 0.45, 0.60) * light2 * 2.0;
+                        
+                        // 3. Low fill light from bottom-left (dark charcoal/indigo)
+                        float light3 = smoothstep(0.85, 1.0, dot(rayDir, normalize(vec3(-0.5, -0.8, -0.2))));
+                        vec3 color3 = vec3(0.08, 0.08, 0.12) * light3 * 0.8;
+                        
+                        vec3 ambient = vec3(0.001, 0.001, 0.003);
+                        
+                        return ambient + color1 + color2 + color3;
+                    }
+                    
+                    void main() {
+                        vec3 normal = normalize(vNormal);
+                        vec3 viewDir = normalize(vViewDir);
+                        
+                        float cosTheta = abs(dot(normal, viewDir));
+                        
+                        // Volumetric Coloration: transitions from edge near-black indigo to deep desaturated violet inside
+                        vec3 edgeColor = vec3(0.002, 0.001, 0.008); 
+                        vec3 volumeColor = mix(edgeColor, deepViolet, pow(cosTheta, 2.5));
+                        
+                        // 95% transparent glass base opacity (deep violet visible only in thick regions)
+                        float baseOpacity = 0.02;
+                        float volumeOpacity = mix(baseOpacity, 0.28, pow(cosTheta, 4.0));
+                        
+                        // Fresnel reflection factor (realistic optical glass)
+                        float fresnel = pow(1.0 - cosTheta, 5.0);
+                        float reflectionFactor = 0.04 + 0.96 * fresnel;
+                        
+                        // Chromatic Dispersion (Aberration) via slightly split high refraction indices
+                        vec3 refR = refract(-viewDir, normal, 1.0 / 1.52);
+                        vec3 refG = refract(-viewDir, normal, 1.0 / 1.54);
+                        vec3 refB = refract(-viewDir, normal, 1.0 / 1.56);
+                        
+                        vec3 refractedColor = vec3(
+                            getEnvColor(refR).r,
+                            getEnvColor(refG).g,
+                            getEnvColor(refB).b
+                        );
+                        
+                        // Reflected color
+                        vec3 reflectDir = reflect(-viewDir, normal);
+                        vec3 reflectedColor = getEnvColor(reflectDir);
+                        
+                        // Specular Highlights (ultra-sharp glossy reflections representing polished lens elements)
+                        vec3 lightPos1 = normalize(vec3(4.0, 6.0, 3.0));
+                        vec3 lightPos2 = normalize(vec3(-4.0, -3.0, -2.0));
+                        
+                        vec3 half1 = normalize(lightPos1 + viewDir);
+                        float spec1 = pow(max(0.0, dot(normal, half1)), 400.0) * 3.5;
+                        
+                        vec3 half2 = normalize(lightPos2 + viewDir);
+                        float spec2 = pow(max(0.0, dot(normal, half2)), 200.0) * 1.0;
+                        
+                        vec3 specularGlow = vec3(0.95, 0.98, 1.0) * (spec1 + spec2);
+                        
+                        // Combine refraction (tinted by volume) and reflection
+                        vec3 volumeTinted = refractedColor * volumeColor;
+                        vec3 combinedGlass = mix(volumeTinted, reflectedColor, reflectionFactor);
+                        
+                        // Add specular highlights on top of reflection
+                        vec3 finalColor = combinedGlass + specularGlow * (0.15 + 0.85 * reflectionFactor);
+                        
+                        // Opacity increases at edges due to fresnel reflections
+                        float finalOpacity = mix(volumeOpacity, 0.90, fresnel);
+                        
+                        gl_FragColor = vec4(finalColor, clamp(finalOpacity, 0.0, 1.0));
+                    }
+                `,
+                transparent: true,
+                side: THREE.DoubleSide,
+                depthWrite: false
+            });
+
+            // Advanced Volumetric Glass Material for the Outer Containment Shell
+            const outerGlassMaterial = new THREE.ShaderMaterial({
+                uniforms: {
+                    absorptionColor: { value: new THREE.Color(0x0d0022) } // Deep space blue-purple / midnight violet
+                },
+                vertexShader: `
+                    varying vec3 vNormal;
+                    varying vec3 vWorldPosition;
+                    varying vec3 vViewDir;
+                    void main() {
+                        vec4 worldNormal = modelMatrix * vec4(normal, 0.0);
+                        vNormal = normalize(worldNormal.xyz);
+                        vec4 worldPos = modelMatrix * vec4(position, 1.0);
+                        vWorldPosition = worldPos.xyz;
+                        vViewDir = normalize(cameraPosition - worldPos.xyz);
+                        gl_Position = projectionMatrix * viewMatrix * worldPos;
+                    }
+                `,
+                fragmentShader: `
+                    uniform vec3 absorptionColor;
+                    varying vec3 vNormal;
+                    varying vec3 vWorldPosition;
+                    varying vec3 vViewDir;
+                    
+                    vec3 getEnvColor(vec3 rayDir) {
+                        // 3-point cinematic studio lighting environment (polished lens reflections)
+                        // 1. Soft key light from top-left (desaturated lavender-grey)
+                        float light1 = smoothstep(0.65, 1.0, dot(rayDir, normalize(vec3(-0.6, 0.8, 0.3))));
+                        vec3 color1 = vec3(0.45, 0.42, 0.55) * light1 * 2.5;
+                        
+                        // 2. Rim highlight from top-right (subtle cool slate blue)
+                        float light2 = smoothstep(0.75, 1.0, dot(rayDir, normalize(vec3(0.8, 0.6, -0.5))));
+                        vec3 color2 = vec3(0.35, 0.45, 0.60) * light2 * 2.0;
+                        
+                        // 3. Low fill light from bottom-left (dark charcoal/indigo)
+                        float light3 = smoothstep(0.85, 1.0, dot(rayDir, normalize(vec3(-0.5, -0.8, -0.2))));
+                        vec3 color3 = vec3(0.08, 0.08, 0.12) * light3 * 0.8;
+                        
+                        vec3 ambient = vec3(0.001, 0.001, 0.003);
+                        
+                        return ambient + color1 + color2 + color3;
+                    }
+                    
+                    void main() {
+                        vec3 normal = normalize(vNormal);
+                        vec3 viewDir = normalize(vViewDir);
+                        
+                        float cosTheta = abs(dot(normal, viewDir));
+                        
+                        // Calculate local thickness of the outer torus shell (major R=1.8, minor r=0.32)
+                        float r = length(vWorldPosition.xy);
+                        float thickness = 2.0 * sqrt(max(0.0, 0.1024 - pow(r - 1.8, 2.0))) * cosTheta;
+                        
+                        // Volumetric Coloration (Beer-Lambert law approximation)
+                        // Higher absorption coefficient for Red/Green, lower for Blue to form a rich deep blue-purple
+                        vec3 absorptionCoeff = vec3(6.5, 8.5, 1.5);
+                        vec3 transmission = exp(-absorptionCoeff * thickness);
+                        
+                        // 95% transparent see-through look (base opacity is very low, max absorption opacity is 0.45)
+                        float maxAbsorptionOpacity = 0.45;
+                        float volumeOpacity = (1.0 - (transmission.r + transmission.g + transmission.b) / 3.0) * maxAbsorptionOpacity;
+                        
+                        // Fresnel reflection factor
+                        float fresnel = pow(1.0 - cosTheta, 5.0);
+                        float reflectionFactor = 0.04 + 0.96 * fresnel;
+                        
+                        // Environment reflections & Refractions (with chromatic dispersion)
+                        vec3 refR = refract(-viewDir, normal, 1.0 / 1.52);
+                        vec3 refG = refract(-viewDir, normal, 1.0 / 1.54);
+                        vec3 refB = refract(-viewDir, normal, 1.0 / 1.56);
+                        
+                        vec3 refractedColor = vec3(
+                            getEnvColor(refR).r,
+                            getEnvColor(refG).g,
+                            getEnvColor(refB).b
+                        );
+                        
+                        vec3 reflectDir = reflect(-viewDir, normal);
+                        vec3 reflectedColor = getEnvColor(reflectDir);
+                        
+                        // Specular Highlights (sharp & glossy)
+                        vec3 lightPos1 = normalize(vec3(4.0, 6.0, 3.0));
+                        vec3 lightPos2 = normalize(vec3(-4.0, -3.0, -2.0));
+                        
+                        vec3 half1 = normalize(lightPos1 + viewDir);
+                        float spec1 = pow(max(0.0, dot(normal, half1)), 500.0) * 4.0;
+                        
+                        vec3 half2 = normalize(lightPos2 + viewDir);
+                        float spec2 = pow(max(0.0, dot(normal, half2)), 300.0) * 1.5;
+                        
+                        vec3 specularHighlights = vec3(0.95, 0.97, 1.0) * (spec1 + spec2);
+                        
+                        // Apply Beer-Lambert transmission to refract background / core beneath
+                        vec3 volumeTinted = refractedColor * transmission;
+                        
+                        // Combine refraction and reflection using Fresnel
+                        vec3 combinedGlass = mix(volumeTinted, reflectedColor, reflectionFactor);
+                        
+                        // Add specular highlights on top of reflection
+                        vec3 finalColor = combinedGlass + specularHighlights * (0.2 + 0.8 * reflectionFactor);
+                        
+                        // Final opacity increases at edges due to fresnel reflections (scaled by 0.35 for subtle reflection)
+                        float finalOpacity = mix(volumeOpacity, 0.70, fresnel * 0.35);
+                        
+                        gl_FragColor = vec4(finalColor, clamp(finalOpacity, 0.0, 1.0));
+                    }
+                `,
+                transparent: true,
+                side: THREE.DoubleSide,
+                depthWrite: false
+            });
+ 
+            // 1. Outer Glass Ring
+            outerMesh = new THREE.Mesh(outerGeom, outerGlassMaterial);
+            scene.add(outerMesh);
+ 
+            // 2. Inner Glass Ring
+            innerMesh = new THREE.Mesh(innerGeom, innerGlassMaterial);
+            scene.add(innerMesh);
+ 
+            // 3. Thin Transparent Energy Membrane (translucent slate blue/indigo rim glow)
+            const membraneMaterial = new THREE.ShaderMaterial({
+                uniforms: {
+                    color: { value: new THREE.Color(0x28385a) } // Desaturated slate blue
+                },
+                vertexShader: `
+                    varying vec3 vNormal;
+                    void main() {
+                        vNormal = normalize(normalMatrix * normal);
+                        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+                    }
+                `,
+                fragmentShader: `
+                    uniform vec3 color;
+                    varying vec3 vNormal;
+                    void main() {
+                        float rim = pow(1.0 - abs(vNormal.z), 4.0);
+                        gl_FragColor = vec4(color, rim * 0.25);
+                    }
+                `,
+                transparent: true,
+                side: THREE.DoubleSide,
+                depthWrite: false
+            });
+            membraneMesh = new THREE.Mesh(membraneGeom, membraneMaterial);
+            scene.add(membraneMesh);
+ 
+            // 4. Concentric Containment Shield (Flat Disk Shield)
+            const shieldMaterial = new THREE.ShaderMaterial({
+                uniforms: {
+                    color: { value: new THREE.Color(0x04020c) } // Very dark desaturated blue-black
+                },
+                vertexShader: `
+                    varying vec2 vUv;
+                    void main() {
+                        vUv = uv;
+                        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+                    }
+                `,
+                fragmentShader: `
+                    uniform vec3 color;
+                    varying vec2 vUv;
+                    void main() {
+                        float dist = length(vUv - vec2(0.5));
+                        float alpha = 0.06 * (1.0 - smoothstep(0.35, 0.5, dist));
+                        gl_FragColor = vec4(color, alpha);
+                    }
+                `,
+                transparent: true,
+                side: THREE.DoubleSide,
+                depthWrite: false
+            });
+            shieldMesh = new THREE.Mesh(flatGeom, shieldMaterial);
+            scene.add(shieldMesh);
+ 
+            // OrbitControls
+            controls = new THREE.OrbitControls(camera, renderer.domElement);
+            controls.enableDamping = true;
+            controls.dampingFactor = 0.05;
+            controls.minDistance = 2.0;
+            controls.maxDistance = 10.0;
+ 
+            // Window resizing
+            window.addEventListener('resize', onWindowResize, false);
+        }
+ 
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+ 
+        // Render loop
+        function animate() {
+            requestAnimationFrame(animate);
+            if (controls) controls.update();
+            renderer.render(scene, camera);
+        }
+ 
+        window.addEventListener('DOMContentLoaded', () => {
+            init();
+            animate();
+        });
+    </script>
+</body>
+</html>
